@@ -1,4 +1,4 @@
-﻿//#define USE_PLUGIN
+﻿#define USE_PLUGIN
 
 using System;
 using UnityEngine;
@@ -33,10 +33,14 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
 #endif
 
         [System.Runtime.InteropServices.DllImport(PluginLibName, CharSet = System.Runtime.InteropServices.CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern PluginSamplePtr CreateSamplePlugin(RtcEnginePtr engine);
+        internal static extern PluginSamplePtr CreateSampleAudioPlugin(RtcEnginePtr engine);
 
         [System.Runtime.InteropServices.DllImport(PluginLibName, CharSet = System.Runtime.InteropServices.CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void DestroySamplePlugin(PluginSamplePtr engine);
+
+        [System.Runtime.InteropServices.DllImport(PluginLibName, CharSet = System.Runtime.InteropServices.CharSet.Ansi,
+            CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void PutAudioFrameData(PluginSamplePtr plugin, IntPtr buffer, int length);
 
         [System.Runtime.InteropServices.DllImport(PluginLibName, CharSet = System.Runtime.InteropServices.CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
         internal static extern bool EnablePlugin(PluginSamplePtr engine);
@@ -67,6 +71,7 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
         public Text LogText;
         internal Logger Log;
         internal IRtcEngine RtcEngine = null;
+    
 
 #if USE_PLUGIN
         PluginSamplePtr pluginSamplePtr = IntPtr.Zero;
@@ -117,6 +122,31 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
             context.areaCode = AREA_CODE.AREA_CODE_GLOB;
             RtcEngine.Initialize(context);
             RtcEngine.InitEventHandler(handler);
+            
+            //初始化rtcEngine后开启插件，激活C++代码。
+#if USE_PLUGIN
+            if (this.pluginSamplePtr == IntPtr.Zero)
+            {
+                RtcEnginePtr rtcEnginePtr = IntPtr.Zero;
+                this.RtcEngine.GetNativeHandler(ref rtcEnginePtr);
+                this.pluginSamplePtr = CreateSampleAudioPlugin(rtcEnginePtr);
+
+                bool result = EnablePlugin(this.pluginSamplePtr);
+                this.Log.UpdateLog("Enable Plugin :" + result);
+            }
+#endif
+        }
+
+        private void OnAudioRead(float[] data)
+        {
+            //当AudioSource音频数据来了,将数据送入到C++里
+            if (this.pluginSamplePtr != IntPtr.Zero)
+            {
+                GCHandle dataHandle = GCHandle.Alloc(data, GCHandleType.Pinned);
+                IntPtr buffer = Marshal.UnsafeAddrOfPinnedArrayElement(data, 0);
+                PutAudioFrameData(this.pluginSamplePtr, buffer, data.Length);
+                dataHandle.Free();
+            }
         }
 
 
@@ -131,8 +161,16 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
 
         private void OnDestroy()
         {
-            Debug.Log("OnDestroy");
             if (RtcEngine == null) return;
+            
+            //销毁rtcEngine之前记得关闭插件
+            if (this.pluginSamplePtr != IntPtr.Zero)
+            {
+                bool result = DisablePlugin(this.pluginSamplePtr);
+                this.Log.UpdateLog("Disable Plugin :" + result);
+                DestroySamplePlugin(this.pluginSamplePtr);
+                this.pluginSamplePtr = IntPtr.Zero;
+            }
             RtcEngine.InitEventHandler(null);
             RtcEngine.LeaveChannel();
             RtcEngine.Dispose();
@@ -259,45 +297,12 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
             }
         }
 
-        public void OnEnablePluginButtonClick()
-        {
-#if USE_PLUGIN
-            if (this.pluginSamplePtr != IntPtr.Zero)
-            {
-                this.Log.UpdateLog("plugine already enabled");
-                return;
-            }
-
-            RtcEnginePtr rtcEnginePtr = IntPtr.Zero;
-            this.RtcEngine.GetNativeHandler(ref rtcEnginePtr);
-            this.pluginSamplePtr = CreateSamplePlugin(rtcEnginePtr);
-
-            bool result = EnablePlugin(this.pluginSamplePtr);
-            this.Log.UpdateLog("Enable Plugin :" + result);
-
-            int nRet = RtcEngine.SetRecordingAudioFrameParameters(48000, 2, RAW_AUDIO_FRAME_OP_MODE_TYPE.RAW_AUDIO_FRAME_OP_MODE_READ_WRITE, 960);
-            this.Log.UpdateLog("SetRecordingAudioFrameParameters: " + nRet);
-#else
-            this.Log.UpdateLog("if you want use plugin, you need uncomment the first line in PluginSceneSample.cs and import VideoObserverPlugin into this project");
-#endif
-        }
+ 
 
         public void onDisablePluginButtonClick()
         {
 #if USE_PLUGIN
-            if (this.pluginSamplePtr == IntPtr.Zero)
-            {
-                this.Log.UpdateLog("plugin not actived");
-                return;
-            }
-
-            bool result = DisablePlugin(this.pluginSamplePtr);
-            this.Log.UpdateLog("Disable Plugin :" + result);
-            DestroySamplePlugin(this.pluginSamplePtr);
-            this.pluginSamplePtr = IntPtr.Zero;
-
-            int nRet = RtcEngine.SetRecordingAudioFrameParameters(48000, 2, RAW_AUDIO_FRAME_OP_MODE_TYPE.RAW_AUDIO_FRAME_OP_MODE_READ_ONLY, 960);
-            this.Log.UpdateLog("SetRecordingAudioFrameParameters: " + nRet);
+          
 #else
             this.Log.UpdateLog("if you want use plugin, you need uncomment the first line in PluginSceneSample.cs and import VideoObserverPlugin into this project");
 #endif
@@ -366,11 +371,6 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
         public override void OnUplinkNetworkInfoUpdated(UplinkNetworkInfo info)
         {
             _sample.Log.UpdateLog("OnUplinkNetworkInfoUpdated");
-        }
-
-        public override void OnDownlinkNetworkInfoUpdated(DownlinkNetworkInfo info)
-        {
-            _sample.Log.UpdateLog("OnDownlinkNetworkInfoUpdated");
         }
     }
 
