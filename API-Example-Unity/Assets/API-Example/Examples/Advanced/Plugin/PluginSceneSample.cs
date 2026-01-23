@@ -8,6 +8,7 @@ using Agora.Rtc;
  
  
 using System.Runtime.InteropServices;
+using AOT;
 using io.agora.rtc.demo;
 
 
@@ -15,9 +16,65 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
 {
     using PluginSamplePtr = IntPtr;
     using RtcEnginePtr = IntPtr;
+    
     public class PluginSceneSample : MonoBehaviour
     {
 
+        internal struct AudioCEventParam
+        {
+            IntPtr buffer;
+            int length;
+            int samplesChannel;
+            int channels;
+            int samplesPerSec;
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        internal delegate void Audio_Func_Event_Native(IntPtr param);
+        internal struct AudioCEventHandler
+        {
+            internal Audio_Func_Event_Native OnEvent;
+        }
+        
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct AudioCEventHandlerNative
+        {
+            internal IntPtr onEvent;
+        }
+        internal struct AudioEventHandlerHandle
+        {
+            internal AudioCEventHandler cEvent;
+            internal IntPtr marshal;
+            internal IntPtr handle;
+        }
+        internal static void AllocAudioEventHandlerHandle(ref AudioEventHandlerHandle eventHandlerHandle, Audio_Func_Event_Native onEvent)
+        {
+            eventHandlerHandle.cEvent = new AudioCEventHandler
+            {
+                OnEvent = onEvent,
+            };
+
+            var cEventHandlerNativeLocal = new AudioCEventHandlerNative
+            {
+                onEvent = Marshal.GetFunctionPointerForDelegate(eventHandlerHandle.cEvent.OnEvent),
+            };
+
+            eventHandlerHandle.marshal = Marshal.AllocHGlobal(Marshal.SizeOf(cEventHandlerNativeLocal));
+            Marshal.StructureToPtr(cEventHandlerNativeLocal, eventHandlerHandle.marshal, true);
+            eventHandlerHandle.handle = PluginSceneSample.CreateAudioEventHandler(eventHandlerHandle.marshal);
+        }
+        
+        internal static void FreeAudioEventHandlerHandle(ref AudioEventHandlerHandle eventHandlerHandle)
+        {
+            PluginSceneSample.DestroyAudioEventHandler(eventHandlerHandle.handle);
+            eventHandlerHandle.handle = IntPtr.Zero;
+
+            Marshal.FreeHGlobal(eventHandlerHandle.marshal);
+            eventHandlerHandle.marshal = IntPtr.Zero;
+
+            eventHandlerHandle.cEvent = new AudioCEventHandler();
+        }
+        
         #region DllImport
 
 #if USE_PLUGIN
@@ -47,6 +104,15 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
 
         [System.Runtime.InteropServices.DllImport(PluginLibName, CharSet = System.Runtime.InteropServices.CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
         internal static extern bool DisablePlugin(PluginSamplePtr engine);
+        
+        [System.Runtime.InteropServices.DllImport(PluginLibName, CharSet = System.Runtime.InteropServices.CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr CreateAudioEventHandler(IntPtr engine);
+        
+        [System.Runtime.InteropServices.DllImport(PluginLibName, CharSet = System.Runtime.InteropServices.CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void DestroyAudioEventHandler(IntPtr engine);
+        
+        [System.Runtime.InteropServices.DllImport(PluginLibName, CharSet = System.Runtime.InteropServices.CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void PutOnPlaybackAudioFrameCallback(PluginSamplePtr engine, IntPtr callback);
 #endif
         #endregion
 
@@ -71,7 +137,10 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
         public Text LogText;
         internal Logger Log;
         internal IRtcEngine RtcEngine = null;
-    
+        
+        AudioSource _audioSource = null;
+        
+        private AudioEventHandlerHandle handler = new AudioEventHandlerHandle();
 
 #if USE_PLUGIN
         PluginSamplePtr pluginSamplePtr = IntPtr.Zero;
@@ -133,6 +202,10 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
 
                 bool result = EnablePlugin(this.pluginSamplePtr);
                 this.Log.UpdateLog("Enable Plugin :" + result);
+                
+                //注册回调函onEvent到C++里
+                AllocAudioEventHandlerHandle(ref this.handler, OnEvent);
+                PutOnPlaybackAudioFrameCallback(this.pluginSamplePtr, this.handler.handle);
             }
 #endif
         }
@@ -147,6 +220,13 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
                 PutAudioFrameData(this.pluginSamplePtr, buffer, data.Length);
                 dataHandle.Free();
             }
+        }
+
+        [MonoPInvokeCallback(typeof(Audio_Func_Event_Native))]
+        internal static void OnEvent(IntPtr param)
+        {
+            AudioCEventParam eventParam = (AudioCEventParam)Marshal.PtrToStructure(param, typeof(AudioCEventParam));
+            //从C++的 onPlaybackAudioFrame 函数跑上来的回调，注意这个函数的运行在unity子线程中触发   
         }
 
 
@@ -166,6 +246,10 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
             //销毁rtcEngine之前记得关闭插件
             if (this.pluginSamplePtr != IntPtr.Zero)
             {
+                //回收注册到C++里的指针
+                PutOnPlaybackAudioFrameCallback(this.pluginSamplePtr, IntPtr.Zero);
+                FreeAudioEventHandlerHandle(ref this.handler);
+                
                 bool result = DisablePlugin(this.pluginSamplePtr);
                 this.Log.UpdateLog("Disable Plugin :" + result);
                 DestroySamplePlugin(this.pluginSamplePtr);
