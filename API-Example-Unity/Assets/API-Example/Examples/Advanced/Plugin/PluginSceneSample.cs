@@ -19,7 +19,7 @@ namespace Agora_RTC_Plugin.API_Example.Examples.Advanced.PluginSceneSample
     
     public class PluginSceneSample : MonoBehaviour
     {
-
+        [StructLayout(LayoutKind.Sequential)]
         internal struct AudioCEventParam
         {
             IntPtr buffer;
